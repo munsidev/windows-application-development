@@ -284,7 +284,7 @@ public sealed class MainForm : Form
             AutoSize = true
         };
 
-        valueLabel = new Label
+        var val = new Label
         {
             Text = "Sampling...",
             Font = new Font("Segoe UI", 14F, FontStyle.Bold),
@@ -293,7 +293,7 @@ public sealed class MainForm : Form
             Size = new Size(190, 26)
         };
 
-        progressBar = new ProgressBar
+        var bar = new ProgressBar
         {
             Location = new Point(14, 50),
             Size = new Size(160, 7),
@@ -302,7 +302,7 @@ public sealed class MainForm : Form
             Style = ProgressBarStyle.Continuous
         };
 
-        subLabel = new Label
+        var sub = new Label
         {
             Text = "Waiting for telemetry...",
             Font = new Font("Segoe UI", 8F, FontStyle.Regular),
@@ -315,12 +315,15 @@ public sealed class MainForm : Form
         card.Resize += (_, _) =>
         {
             int contentWidth = Math.Max(80, card.ClientSize.Width - 26);
-            progressBar.Width = contentWidth;
-            subLabel.Width = contentWidth;
-            valueLabel.Width = contentWidth;
+            bar.Width = contentWidth;
+            sub.Width = contentWidth;
+            val.Width = contentWidth;
         };
 
-        card.Controls.AddRange([subLabel, progressBar, valueLabel, head, accent]);
+        valueLabel = val;
+        progressBar = bar;
+        subLabel = sub;
+        card.Controls.AddRange([sub, bar, val, head, accent]);
         return card;
     }
 
@@ -344,7 +347,7 @@ public sealed class MainForm : Form
             AutoSize = true
         };
 
-        valueLabel = new Label
+        var val = new Label
         {
             Text = "Sampling...",
             Font = new Font("Segoe UI", 12F, FontStyle.Bold),
@@ -354,7 +357,7 @@ public sealed class MainForm : Form
             AutoEllipsis = true
         };
 
-        subLabel = new Label
+        var sub = new Label
         {
             Text = "Collecting kernel metrics...",
             Font = new Font("Segoe UI", 8F, FontStyle.Regular),
@@ -367,11 +370,13 @@ public sealed class MainForm : Form
         card.Resize += (_, _) =>
         {
             int contentWidth = Math.Max(80, card.ClientSize.Width - 20);
-            valueLabel.Width = contentWidth;
-            subLabel.Width = contentWidth;
+            val.Width = contentWidth;
+            sub.Width = contentWidth;
         };
 
-        card.Controls.AddRange([subLabel, valueLabel, head]);
+        valueLabel = val;
+        subLabel = sub;
+        card.Controls.AddRange([sub, val, head]);
         return card;
     }
 

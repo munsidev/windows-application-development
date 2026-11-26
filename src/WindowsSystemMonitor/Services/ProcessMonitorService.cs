@@ -364,12 +364,12 @@ public sealed class ProcessMonitorService
         return cpuDenied ? "Running (Protected)" : "Running";
     }
 
-    private static T? TryGet<T>(Func<T> getter) where T : class
+    private static T? TryGet<T>(Func<T?> getter) where T : class
     {
         return TryGet(getter, out _);
     }
 
-    private static T? TryGet<T>(Func<T> getter, out bool accessDenied) where T : class
+    private static T? TryGet<T>(Func<T?> getter, out bool accessDenied) where T : class
     {
         accessDenied = false;
         try
