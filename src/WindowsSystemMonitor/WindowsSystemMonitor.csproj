@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <!-- Target .NET 8 LTS on Windows (Windows 10 1809+ and Windows 11) -->
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Prefer32Bit>false</Prefer32Bit>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <AssemblyName>WindowsSystemMonitor</AssemblyName>
+    <RootNamespace>WindowsSystemMonitor</RootNamespace>
+    <Version>1.0.0</Version>
+    <Authors>Operating Systems Course Project</Authors>
+    <Description>Windows System Monitor and Process Manager built with .NET 8 and Windows Forms.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Windows Performance Counters (PDH / Registry performance counter APIs) -->
+    <PackageReference Include="System.Diagnostics.PerformanceCounter" Version="8.0.0" />
+    <!-- Read-only Service Control Manager (SCM) inspection via ServiceController -->
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.0" />
+  </ItemGroup>
+</Project>

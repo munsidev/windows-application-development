@@ -1,0 +1,18 @@
+# .NET / Visual Studio build outputs
+bin/
+obj/
+publish/
+out/
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.DotSettings.user
+TestResults/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
