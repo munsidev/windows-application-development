@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using System.Security.Principal;
 using WindowsSystemMonitor.Models;
 using WindowsSystemMonitor.Services;
@@ -8,8 +7,9 @@ using WindowsSystemMonitor.UI.Dialogs;
 namespace WindowsSystemMonitor.UI;
 
 /// <summary>
-/// Primary Windows Forms dashboard for monitoring CPU, memory, processes, and read-only Windows services.
-/// All system queries run off the UI thread so the interface remains responsive during sampling.
+/// Modern Windows 11-inspired Fluent dashboard for monitoring CPU, memory, processes,
+/// and read-only Windows services. Uses AutoSize flow/table layouts and LogicalToDeviceUnits
+/// scaling so text and controls render cleanly across all Windows DPI settings.
 /// </summary>
 public sealed class MainForm : Form
 {
@@ -28,20 +28,22 @@ public sealed class MainForm : Form
 
     private int? _selectedPid;
     private string? _selectedServiceName;
+    private int _activeTabIndex;
     private bool _isRefreshing;
     private bool _isPaused;
     private bool _isUpdatingProcessGrid;
     private bool _isUpdatingServiceGrid;
+    private bool _processSplitInitialized;
+    private bool _serviceSplitInitialized;
     private int _tickCounter;
 
-    // Header & KPI labels
-    private Label _privilegeBadgeLabel = null!;
+    // KPI card controls
     private Label _cpuKpiValueLabel = null!;
     private Label _cpuKpiSubLabel = null!;
-    private ProgressBar _cpuProgressBar = null!;
+    private ModernProgressBar _cpuProgressBar = null!;
     private Label _memKpiValueLabel = null!;
     private Label _memKpiSubLabel = null!;
-    private ProgressBar _memProgressBar = null!;
+    private ModernProgressBar _memProgressBar = null!;
     private Label _commitKpiValueLabel = null!;
     private Label _commitKpiSubLabel = null!;
     private Label _sysKpiValueLabel = null!;
@@ -54,16 +56,21 @@ public sealed class MainForm : Form
     private Button _refreshNowButton = null!;
     private Label _toolbarSummaryLabel = null!;
 
-    // Tabs and SplitContainers
-    private TabControl _tabControl = null!;
+    // Navigation & pages
+    private readonly List<ModernNavTabButton> _navButtons = new();
+    private readonly List<Panel> _pages = new();
+
+    // SplitContainers
     private SplitContainer _processSplit = null!;
     private SplitContainer _serviceSplit = null!;
 
     // Processes tab
     private BufferedDataGridView _processGrid = null!;
     private Label _procHeaderLabel = null!;
+    private ModernCardPanel _procProtectionCard = null!;
     private Label _procProtectionBanner = null!;
     private TableLayoutPanel _procDetailsTable = null!;
+    private Panel _procDetailScroll = null!;
     private readonly Dictionary<string, Label> _detailValueLabels = new();
     private Button _endProcessButton = null!;
     private Label _endProcessHintLabel = null!;
@@ -79,6 +86,7 @@ public sealed class MainForm : Form
     private ComboBox _serviceStatusFilter = null!;
     private Label _serviceDetailHeader = null!;
     private TextBox _serviceDetailsBox = null!;
+    private ModernCardPanel _serviceErrorCard = null!;
     private Label _serviceErrorBanner = null!;
 
     // Status strip
@@ -88,12 +96,13 @@ public sealed class MainForm : Form
     public MainForm()
     {
         Text = "Windows System Monitor & Process Manager";
-        MinimumSize = new Size(1060, 680);
-        Size = new Size(1320, 820);
         StartPosition = FormStartPosition.CenterScreen;
-        BackColor = Color.FromArgb(245, 247, 250);
+        BackColor = Color.FromArgb(243, 245, 249);
         Font = new Font("Segoe UI", 9.5F, FontStyle.Regular);
-        AutoScaleMode = AutoScaleMode.Font;
+        AutoScaleMode = AutoScaleMode.Dpi;
+
+        Size = LogicalToDeviceUnits(new Size(1340, 840));
+        MinimumSize = LogicalToDeviceUnits(new Size(1020, 660));
 
         InitializeLayout();
 
@@ -101,14 +110,19 @@ public sealed class MainForm : Form
         _refreshTimer.Tick += async (_, _) => await RefreshDataAsync(includeServices: false);
     }
 
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        _processGrid.ApplyDpiMetrics();
+        _serviceGrid.ApplyDpiMetrics();
+        ApplyGridColumnScaling();
+    }
+
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
 
-        // Configure SplitContainer distances after layout dimensions are finalized to avoid WinForms bounds errors.
-        ApplySafeSplitterDistance(_processSplit, (int)(_processSplit.Width * 0.64), 480, 320);
-        ApplySafeSplitterDistance(_serviceSplit, (int)(_serviceSplit.Width * 0.65), 480, 300);
-
+        TryInitializeProcessSplit();
         _refreshTimer.Start();
         _ = RunInitialStartupSamplingAsync();
     }
@@ -138,7 +152,6 @@ public sealed class MainForm : Form
     {
         await RefreshDataAsync(includeServices: true);
 
-        // Perform a quick follow-up sample so CPU delta baselines populate within ~500 ms.
         try
         {
             await Task.Delay(450, _lifecycleCts.Token);
@@ -156,17 +169,40 @@ public sealed class MainForm : Form
     private void InitializeLayout()
     {
         Panel headerPanel = BuildHeaderPanel();
-        Panel kpiPanel = BuildKpiStrip();
-        Panel toolbarPanel = BuildToolbarPanel();
-        _tabControl = BuildMainTabs();
+        Panel kpiStrip = BuildKpiStrip();
+        Panel toolbarStrip = BuildToolbarPanel();
+        Panel navBar = BuildNavigationBar();
+
+        var contentHost = new Panel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(LogicalToDeviceUnits(14), LogicalToDeviceUnits(10), LogicalToDeviceUnits(14), LogicalToDeviceUnits(10)),
+            BackColor = Color.FromArgb(243, 245, 249)
+        };
+
+        Panel processesPage = BuildProcessesPage();
+        Panel performancePage = BuildPerformancePage();
+        Panel servicesPage = BuildServicesPage();
+        Panel helpPage = BuildHelpPage();
+
+        _pages.AddRange([processesPage, performancePage, servicesPage, helpPage]);
+        foreach (Panel page in _pages)
+        {
+            page.Dock = DockStyle.Fill;
+            page.Visible = false;
+            contentHost.Controls.Add(page);
+        }
+
         StatusStrip statusStrip = BuildStatusStrip();
 
-        // WinForms docks in reverse order of Controls.Add for Top-docked panels, or Fill last.
-        Controls.Add(_tabControl);
-        Controls.Add(toolbarPanel);
-        Controls.Add(kpiPanel);
+        Controls.Add(contentHost);
+        Controls.Add(navBar);
+        Controls.Add(toolbarStrip);
+        Controls.Add(kpiStrip);
         Controls.Add(headerPanel);
         Controls.Add(statusStrip);
+
+        SwitchTab(0);
     }
 
     private Panel BuildHeaderPanel()
@@ -174,46 +210,63 @@ public sealed class MainForm : Form
         var panel = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 52,
-            BackColor = Color.FromArgb(20, 30, 48),
-            Padding = new Padding(16, 8, 16, 8)
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = Color.FromArgb(15, 23, 42),
+            Padding = new Padding(LogicalToDeviceUnits(18), LogicalToDeviceUnits(12), LogicalToDeviceUnits(18), LogicalToDeviceUnits(12))
         };
 
-        var titleLabel = new Label
+        var layout = new TableLayoutPanel
         {
-            Text = "Windows System Monitor & Process Manager",
-            ForeColor = Color.White,
-            Font = new Font("Segoe UI", 13F, FontStyle.Bold),
+            Dock = DockStyle.Top,
             AutoSize = true,
-            Location = new Point(16, 7)
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = Color.Transparent
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        var leftStack = new TableLayoutPanel
+        {
+            AutoSize = true,
+            ColumnCount = 1,
+            RowCount = 2,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0)
         };
 
-        var subLabel = new Label
-        {
-            Text = $"OS: {Environment.OSVersion.VersionString}  |  Machine: {Environment.MachineName}  |  Local Read-Only Telemetry",
-            ForeColor = Color.FromArgb(180, 196, 220),
-            Font = new Font("Segoe UI", 8.5F, FontStyle.Regular),
-            AutoSize = true,
-            Location = new Point(18, 30)
-        };
+        Label titleLabel = UiHelpers.CreateLabel(
+            "Windows System Monitor & Process Manager",
+            13.5F,
+            FontStyle.Bold,
+            Color.White);
+        titleLabel.Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(2));
+
+        Label subLabel = UiHelpers.CreateLabel(
+            $"OS: {Environment.OSVersion.VersionString}   •   Machine: {Environment.MachineName}   •   Local Read-Only Telemetry",
+            8.5F,
+            FontStyle.Regular,
+            Color.FromArgb(148, 163, 184));
+        subLabel.Margin = new Padding(0);
+
+        leftStack.Controls.Add(titleLabel, 0, 0);
+        leftStack.Controls.Add(subLabel, 0, 1);
 
         bool isAdmin = IsRunningAsAdministrator();
-        _privilegeBadgeLabel = new Label
-        {
-            Text = isAdmin ? "Privilege: Administrator" : "Privilege: Standard User",
-            BackColor = isAdmin ? Color.FromArgb(146, 64, 14) : Color.FromArgb(30, 64, 175),
-            ForeColor = Color.White,
-            Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
-            AutoSize = true,
-            Padding = new Padding(10, 4, 10, 4),
-            Location = new Point(panel.Width - 200, 14)
-        };
-        panel.Resize += (_, _) =>
-        {
-            _privilegeBadgeLabel.Left = panel.ClientSize.Width - _privilegeBadgeLabel.Width - 16;
-        };
+        Label privilegeBadge = UiHelpers.CreateLabel(
+            isAdmin ? "Privilege: Administrator" : "Privilege: Standard User",
+            8.5F,
+            FontStyle.Bold,
+            Color.White);
+        privilegeBadge.BackColor = isAdmin ? Color.FromArgb(180, 83, 9) : Color.FromArgb(37, 99, 235);
+        privilegeBadge.Padding = new Padding(LogicalToDeviceUnits(12), LogicalToDeviceUnits(6), LogicalToDeviceUnits(12), LogicalToDeviceUnits(6));
+        privilegeBadge.Anchor = AnchorStyles.Right;
 
-        panel.Controls.AddRange([titleLabel, subLabel, _privilegeBadgeLabel]);
+        layout.Controls.Add(leftStack, 0, 0);
+        layout.Controls.Add(privilegeBadge, 1, 0);
+        panel.Controls.Add(layout);
         return panel;
     }
 
@@ -222,186 +275,206 @@ public sealed class MainForm : Form
         var wrapper = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 96,
-            Padding = new Padding(12, 10, 12, 6),
-            BackColor = Color.FromArgb(245, 247, 250)
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = new Padding(LogicalToDeviceUnits(10), LogicalToDeviceUnits(10), LogicalToDeviceUnits(10), LogicalToDeviceUnits(4)),
+            BackColor = Color.FromArgb(243, 245, 249)
         };
 
-        var table = new TableLayoutPanel
+        var grid = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill,
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 4,
             RowCount = 1,
             Margin = new Padding(0)
         };
         for (int i = 0; i < 4; i++)
         {
-            table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25F));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25F));
         }
 
-        table.Controls.Add(CreateMeterCard("CPU UTILIZATION", Color.FromArgb(37, 99, 235),
+        grid.Controls.Add(CreateMeterCard("CPU UTILIZATION", Color.FromArgb(37, 99, 235),
             out _cpuKpiValueLabel, out _cpuKpiSubLabel, out _cpuProgressBar), 0, 0);
-        table.Controls.Add(CreateMeterCard("PHYSICAL MEMORY", Color.FromArgb(5, 150, 105),
+        grid.Controls.Add(CreateMeterCard("PHYSICAL MEMORY", Color.FromArgb(5, 150, 105),
             out _memKpiValueLabel, out _memKpiSubLabel, out _memProgressBar), 1, 0);
-        table.Controls.Add(CreateTextCard("COMMIT & KERNEL POOLS",
+        grid.Controls.Add(CreateTextCard("COMMIT & KERNEL POOLS", Color.FromArgb(124, 58, 237),
             out _commitKpiValueLabel, out _commitKpiSubLabel), 2, 0);
-        table.Controls.Add(CreateTextCard("SYSTEM & UPTIME",
+        grid.Controls.Add(CreateTextCard("SYSTEM & UPTIME", Color.FromArgb(2, 132, 199),
             out _sysKpiValueLabel, out _sysKpiSubLabel), 3, 0);
 
-        wrapper.Controls.Add(table);
+        wrapper.Controls.Add(grid);
         return wrapper;
     }
 
-    private static Panel CreateMeterCard(
+    private ModernCardPanel CreateMeterCard(
         string heading,
         Color accentColor,
         out Label valueLabel,
         out Label subLabel,
-        out ProgressBar progressBar)
+        out ModernProgressBar progressBar)
     {
-        var card = new Panel
+        var card = new ModernCardPanel
         {
             Dock = DockStyle.Fill,
-            BackColor = Color.White,
-            Margin = new Padding(4, 0, 4, 0),
-            Padding = new Padding(0),
-            BorderStyle = BorderStyle.FixedSingle
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            AccentColor = accentColor,
+            Margin = new Padding(LogicalToDeviceUnits(4), 0, LogicalToDeviceUnits(4), 0),
+            Padding = new Padding(LogicalToDeviceUnits(14), LogicalToDeviceUnits(12), LogicalToDeviceUnits(14), LogicalToDeviceUnits(10))
         };
 
-        var accent = new Panel
+        var stack = new TableLayoutPanel
         {
-            Dock = DockStyle.Left,
-            Width = 4,
-            BackColor = accentColor
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            RowCount = 4,
+            Margin = new Padding(0)
+        };
+        stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+
+        Label head = UiHelpers.CreateLabel(heading, 7.5F, FontStyle.Bold, Color.FromArgb(100, 116, 139));
+        head.Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(2));
+
+        var val = UiHelpers.CreateLabel("Sampling...", 16F, FontStyle.Bold, Color.FromArgb(15, 23, 42));
+        val.Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(6));
+
+        var bar = new ModernProgressBar
+        {
+            Dock = DockStyle.Top,
+            Height = LogicalToDeviceUnits(6),
+            FillColor = accentColor,
+            Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(6))
         };
 
-        var head = new Label
-        {
-            Text = heading,
-            Font = new Font("Segoe UI", 7.5F, FontStyle.Bold),
-            ForeColor = Color.FromArgb(100, 116, 139),
-            Location = new Point(14, 6),
-            AutoSize = true
-        };
+        var sub = UiHelpers.CreateLabel("Waiting for telemetry...", 8.5F, FontStyle.Regular, Color.FromArgb(71, 85, 105));
+        sub.Dock = DockStyle.Top;
+        sub.AutoSize = true;
+        sub.AutoEllipsis = true;
+        sub.Margin = new Padding(0);
 
-        var val = new Label
-        {
-            Text = "Sampling...",
-            Font = new Font("Segoe UI", 14F, FontStyle.Bold),
-            ForeColor = Color.FromArgb(15, 23, 42),
-            Location = new Point(12, 22),
-            Size = new Size(190, 26)
-        };
+        stack.Controls.Add(head, 0, 0);
+        stack.Controls.Add(val, 0, 1);
+        stack.Controls.Add(bar, 0, 2);
+        stack.Controls.Add(sub, 0, 3);
 
-        var bar = new ProgressBar
-        {
-            Location = new Point(14, 50),
-            Size = new Size(160, 7),
-            Maximum = 100,
-            Value = 0,
-            Style = ProgressBarStyle.Continuous
-        };
-
-        var sub = new Label
-        {
-            Text = "Waiting for telemetry...",
-            Font = new Font("Segoe UI", 8F, FontStyle.Regular),
-            ForeColor = Color.FromArgb(71, 85, 105),
-            Location = new Point(14, 60),
-            Size = new Size(160, 16),
-            AutoEllipsis = true
-        };
-
-        card.Resize += (_, _) =>
-        {
-            int contentWidth = Math.Max(80, card.ClientSize.Width - 26);
-            bar.Width = contentWidth;
-            sub.Width = contentWidth;
-            val.Width = contentWidth;
-        };
+        card.Controls.Add(stack);
 
         valueLabel = val;
         progressBar = bar;
         subLabel = sub;
-        card.Controls.AddRange([sub, bar, val, head, accent]);
         return card;
     }
 
-    private static Panel CreateTextCard(string heading, out Label valueLabel, out Label subLabel)
+    private ModernCardPanel CreateTextCard(
+        string heading,
+        Color accentColor,
+        out Label valueLabel,
+        out Label subLabel)
     {
-        var card = new Panel
+        var card = new ModernCardPanel
         {
             Dock = DockStyle.Fill,
-            BackColor = Color.White,
-            Margin = new Padding(4, 0, 4, 0),
-            Padding = new Padding(0),
-            BorderStyle = BorderStyle.FixedSingle
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            AccentColor = accentColor,
+            Margin = new Padding(LogicalToDeviceUnits(4), 0, LogicalToDeviceUnits(4), 0),
+            Padding = new Padding(LogicalToDeviceUnits(14), LogicalToDeviceUnits(12), LogicalToDeviceUnits(14), LogicalToDeviceUnits(10))
         };
 
-        var head = new Label
+        var stack = new TableLayoutPanel
         {
-            Text = heading,
-            Font = new Font("Segoe UI", 7.5F, FontStyle.Bold),
-            ForeColor = Color.FromArgb(100, 116, 139),
-            Location = new Point(10, 6),
-            AutoSize = true
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            RowCount = 3,
+            Margin = new Padding(0)
         };
+        stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
 
-        var val = new Label
-        {
-            Text = "Sampling...",
-            Font = new Font("Segoe UI", 12F, FontStyle.Bold),
-            ForeColor = Color.FromArgb(15, 23, 42),
-            Location = new Point(10, 24),
-            Size = new Size(170, 24),
-            AutoEllipsis = true
-        };
+        Label head = UiHelpers.CreateLabel(heading, 7.5F, FontStyle.Bold, Color.FromArgb(100, 116, 139));
+        head.Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(4));
 
-        var sub = new Label
-        {
-            Text = "Collecting kernel metrics...",
-            Font = new Font("Segoe UI", 8F, FontStyle.Regular),
-            ForeColor = Color.FromArgb(71, 85, 105),
-            Location = new Point(10, 52),
-            Size = new Size(170, 24),
-            AutoEllipsis = true
-        };
+        var val = UiHelpers.CreateLabel("Sampling...", 12.5F, FontStyle.Bold, Color.FromArgb(15, 23, 42));
+        val.Dock = DockStyle.Top;
+        val.AutoSize = true;
+        val.AutoEllipsis = true;
+        val.Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(6));
 
-        card.Resize += (_, _) =>
-        {
-            int contentWidth = Math.Max(80, card.ClientSize.Width - 20);
-            val.Width = contentWidth;
-            sub.Width = contentWidth;
-        };
+        var sub = UiHelpers.CreateLabel("Collecting kernel metrics...", 8.5F, FontStyle.Regular, Color.FromArgb(71, 85, 105));
+        sub.Dock = DockStyle.Top;
+        sub.AutoSize = true;
+        sub.AutoEllipsis = true;
+        sub.Margin = new Padding(0);
+
+        stack.Controls.Add(head, 0, 0);
+        stack.Controls.Add(val, 0, 1);
+        stack.Controls.Add(sub, 0, 2);
+
+        card.Controls.Add(stack);
 
         valueLabel = val;
         subLabel = sub;
-        card.Controls.AddRange([sub, val, head]);
         return card;
     }
 
     private Panel BuildToolbarPanel()
     {
-        var toolbar = new Panel
+        var outer = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 44,
-            Padding = new Padding(14, 6, 14, 6),
-            BackColor = Color.FromArgb(245, 247, 250)
-        };
-
-        var searchLabel = new Label
-        {
-            Text = "Search:",
             AutoSize = true,
-            Location = new Point(14, 12),
-            ForeColor = Color.FromArgb(51, 65, 85)
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = new Padding(LogicalToDeviceUnits(14), LogicalToDeviceUnits(4), LogicalToDeviceUnits(14), LogicalToDeviceUnits(8)),
+            BackColor = Color.FromArgb(243, 245, 249)
         };
 
+        var card = new ModernCardPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = new Padding(LogicalToDeviceUnits(12), LogicalToDeviceUnits(8), LogicalToDeviceUnits(12), LogicalToDeviceUnits(8))
+        };
+
+        var bar = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 2,
+            RowCount = 1,
+            Margin = new Padding(0)
+        };
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        var leftControls = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = true,
+            FlowDirection = FlowDirection.LeftToRight,
+            Margin = new Padding(0)
+        };
+
+        Label searchLabel = UiHelpers.CreateLabel("Search:", 9F, FontStyle.Bold, Color.FromArgb(51, 65, 85));
+        searchLabel.Anchor = AnchorStyles.None;
+        searchLabel.Margin = new Padding(0, 0, LogicalToDeviceUnits(6), 0);
+
+        int searchPadX = LogicalToDeviceUnits(8);
+        int searchPadY = LogicalToDeviceUnits(5);
         _searchBox = new TextBox
         {
-            Location = new Point(70, 9),
-            Size = new Size(280, 24),
+            BorderStyle = BorderStyle.None,
+            Width = LogicalToDeviceUnits(230),
+            Location = new Point(searchPadX, searchPadY),
+            Font = new Font("Segoe UI", 9.5F, FontStyle.Regular),
             PlaceholderText = "Filter by name, PID, or status..."
         };
         _searchBox.TextChanged += (_, _) =>
@@ -410,28 +483,31 @@ public sealed class MainForm : Form
             ApplyServiceFilter();
         };
 
-        var clearSearchBtn = new Button
+        var searchWrap = new ModernCardPanel
         {
-            Text = "Clear",
-            Location = new Point(356, 8),
-            Size = new Size(56, 26),
-            FlatStyle = FlatStyle.System
+            Size = new Size(_searchBox.Width + searchPadX * 2, _searchBox.PreferredHeight + searchPadY * 2),
+            BorderColor = Color.FromArgb(203, 213, 225),
+            Anchor = AnchorStyles.None,
+            Margin = new Padding(0, 0, LogicalToDeviceUnits(6), 0)
         };
-        clearSearchBtn.Click += (_, _) => _searchBox.Clear();
+        searchWrap.Controls.Add(_searchBox);
 
-        var intervalLabel = new Label
-        {
-            Text = "Refresh:",
-            AutoSize = true,
-            Location = new Point(428, 12),
-            ForeColor = Color.FromArgb(51, 65, 85)
-        };
+        Button clearBtn = UiHelpers.CreateSecondaryButton("Clear");
+        clearBtn.Anchor = AnchorStyles.None;
+        clearBtn.Margin = new Padding(0, 0, LogicalToDeviceUnits(16), 0);
+        clearBtn.Click += (_, _) => _searchBox.Clear();
+
+        Label intervalLabel = UiHelpers.CreateLabel("Refresh:", 9F, FontStyle.Bold, Color.FromArgb(51, 65, 85));
+        intervalLabel.Anchor = AnchorStyles.None;
+        intervalLabel.Margin = new Padding(0, 0, LogicalToDeviceUnits(6), 0);
 
         _intervalCombo = new ComboBox
         {
-            Location = new Point(486, 8),
-            Size = new Size(88, 25),
-            DropDownStyle = ComboBoxStyle.DropDownList
+            Width = LogicalToDeviceUnits(92),
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Font = new Font("Segoe UI", 9F, FontStyle.Regular),
+            Anchor = AnchorStyles.None,
+            Margin = new Padding(0, 0, LogicalToDeviceUnits(8), 0)
         };
         _intervalCombo.Items.AddRange(["1 sec", "2 sec", "5 sec"]);
         _intervalCombo.SelectedIndex = 1;
@@ -445,151 +521,210 @@ public sealed class MainForm : Form
             };
         };
 
-        _pauseResumeButton = new Button
-        {
-            Text = "Pause",
-            Location = new Point(584, 8),
-            Size = new Size(80, 26)
-        };
+        _pauseResumeButton = UiHelpers.CreateSecondaryButton("Pause");
+        _pauseResumeButton.Anchor = AnchorStyles.None;
+        _pauseResumeButton.Margin = new Padding(0, 0, LogicalToDeviceUnits(6), 0);
         _pauseResumeButton.Click += (_, _) => TogglePause();
 
-        _refreshNowButton = new Button
-        {
-            Text = "Refresh Now",
-            Location = new Point(670, 8),
-            Size = new Size(98, 26)
-        };
+        _refreshNowButton = UiHelpers.CreateSecondaryButton("Refresh Now");
+        _refreshNowButton.Anchor = AnchorStyles.None;
+        _refreshNowButton.Margin = new Padding(0);
         _refreshNowButton.Click += async (_, _) => await RefreshDataAsync(includeServices: true);
 
-        _toolbarSummaryLabel = new Label
-        {
-            Text = "Initializing...",
-            ForeColor = Color.FromArgb(71, 85, 105),
-            TextAlign = ContentAlignment.MiddleRight,
-            Location = new Point(778, 11),
-            Size = new Size(320, 20),
-            AutoEllipsis = true
-        };
-        toolbar.Resize += (_, _) =>
-        {
-            _toolbarSummaryLabel.Width = Math.Max(120, toolbar.ClientSize.Width - 792);
-        };
-
-        toolbar.Controls.AddRange([
-            searchLabel, _searchBox, clearSearchBtn,
-            intervalLabel, _intervalCombo, _pauseResumeButton, _refreshNowButton,
-            _toolbarSummaryLabel
+        leftControls.Controls.AddRange([
+            searchLabel, searchWrap, clearBtn,
+            intervalLabel, _intervalCombo, _pauseResumeButton, _refreshNowButton
         ]);
-        return toolbar;
+
+        _toolbarSummaryLabel = UiHelpers.CreateLabel("Initializing...", 8.5F, FontStyle.Regular, Color.FromArgb(71, 85, 105));
+        _toolbarSummaryLabel.Anchor = AnchorStyles.Right;
+        _toolbarSummaryLabel.Margin = new Padding(LogicalToDeviceUnits(12), LogicalToDeviceUnits(6), 0, 0);
+
+        bar.Controls.Add(leftControls, 0, 0);
+        bar.Controls.Add(_toolbarSummaryLabel, 1, 0);
+        card.Controls.Add(bar);
+        outer.Controls.Add(card);
+        return outer;
     }
 
-    private TabControl BuildMainTabs()
+    private Panel BuildNavigationBar()
     {
-        var tabs = new TabControl
+        var navHost = new Panel
         {
-            Dock = DockStyle.Fill,
-            Padding = new Point(12, 6)
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = Color.White,
+            Padding = new Padding(LogicalToDeviceUnits(14), 0, LogicalToDeviceUnits(14), 0)
         };
 
-        var processesTab = new TabPage("Processes") { BackColor = Color.FromArgb(245, 247, 250), Padding = new Padding(8) };
-        BuildProcessesTab(processesTab);
-
-        var performanceTab = new TabPage("Performance") { BackColor = Color.FromArgb(245, 247, 250), Padding = new Padding(10) };
-        BuildPerformanceTab(performanceTab);
-
-        var servicesTab = new TabPage("Services (Read-Only)") { BackColor = Color.FromArgb(245, 247, 250), Padding = new Padding(8) };
-        BuildServicesTab(servicesTab);
-
-        var helpTab = new TabPage("Help & About") { BackColor = Color.White, Padding = new Padding(12) };
-        BuildHelpTab(helpTab);
-
-        tabs.TabPages.AddRange([processesTab, performanceTab, servicesTab, helpTab]);
-        tabs.SelectedIndexChanged += async (_, _) =>
+        var bottomLine = new Panel
         {
-            if (tabs.SelectedIndex == 2 && _allServices.Count == 0)
+            Dock = DockStyle.Bottom,
+            Height = 1,
+            BackColor = Color.FromArgb(226, 232, 240)
+        };
+
+        var flow = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            BackColor = Color.White,
+            Margin = new Padding(0)
+        };
+
+        string[] tabTitles = ["Processes", "Performance", "Services (Read-Only)", "Help & About"];
+        for (int i = 0; i < tabTitles.Length; i++)
+        {
+            int index = i;
+            var btn = new ModernNavTabButton(tabTitles[i]);
+            btn.Click += async (_, _) =>
             {
-                await RefreshDataAsync(includeServices: true);
-            }
-        };
+                SwitchTab(index);
+                if (index == 2 && _allServices.Count == 0)
+                {
+                    await RefreshDataAsync(includeServices: true);
+                }
+            };
+            _navButtons.Add(btn);
+            flow.Controls.Add(btn);
+        }
 
-        return tabs;
+        navHost.Controls.Add(flow);
+        navHost.Controls.Add(bottomLine);
+        return navHost;
     }
 
-    private void BuildProcessesTab(TabPage tab)
+    private void SwitchTab(int index)
     {
+        _activeTabIndex = index;
+        for (int i = 0; i < _navButtons.Count; i++)
+        {
+            _navButtons[i].IsActive = (i == index);
+        }
+
+        for (int i = 0; i < _pages.Count; i++)
+        {
+            _pages[i].Visible = (i == index);
+        }
+
+        if (index == 0)
+        {
+            TryInitializeProcessSplit();
+        }
+        else if (index == 2)
+        {
+            TryInitializeServiceSplit();
+        }
+    }
+
+    private Panel BuildProcessesPage()
+    {
+        var page = new Panel { BackColor = Color.FromArgb(243, 245, 249) };
+
         _processSplit = new SplitContainer
         {
             Dock = DockStyle.Fill,
             Orientation = Orientation.Vertical,
-            SplitterWidth = 6,
-            BackColor = Color.FromArgb(226, 232, 240)
+            SplitterWidth = LogicalToDeviceUnits(8),
+            BackColor = Color.FromArgb(243, 245, 249)
         };
+        _processSplit.SizeChanged += (_, _) => TryInitializeProcessSplit();
 
         _processGrid = new BufferedDataGridView { Dock = DockStyle.Fill };
         _processGrid.Columns.AddRange([
-            CreateColumn("Name", "Process Name", 190, DataGridViewContentAlignment.MiddleLeft, DataGridViewAutoSizeColumnMode.Fill),
-            CreateColumn("Pid", "PID", 70, DataGridViewContentAlignment.MiddleRight),
-            CreateColumn("Status", "Status", 135, DataGridViewContentAlignment.MiddleLeft),
-            CreateColumn("Cpu", "CPU %", 75, DataGridViewContentAlignment.MiddleRight),
-            CreateColumn("WorkingSet", "Memory (WS)", 105, DataGridViewContentAlignment.MiddleRight),
-            CreateColumn("PrivateMem", "Private Bytes", 105, DataGridViewContentAlignment.MiddleRight),
-            CreateColumn("Threads", "Threads", 72, DataGridViewContentAlignment.MiddleRight),
-            CreateColumn("Session", "Session", 68, DataGridViewContentAlignment.MiddleRight)
+            CreateColumn("Name", "Process Name", 180, DataGridViewContentAlignment.MiddleLeft, DataGridViewAutoSizeColumnMode.Fill),
+            CreateColumn("Pid", "PID", 78, DataGridViewContentAlignment.MiddleRight),
+            CreateColumn("Status", "Status", 140, DataGridViewContentAlignment.MiddleLeft),
+            CreateColumn("Cpu", "CPU %", 78, DataGridViewContentAlignment.MiddleRight),
+            CreateColumn("WorkingSet", "Memory (WS)", 112, DataGridViewContentAlignment.MiddleRight),
+            CreateColumn("PrivateMem", "Private Bytes", 112, DataGridViewContentAlignment.MiddleRight),
+            CreateColumn("Threads", "Threads", 82, DataGridViewContentAlignment.MiddleRight),
+            CreateColumn("Session", "Session", 76, DataGridViewContentAlignment.MiddleRight)
         ]);
         _processGrid.ColumnHeaderMouseClick += ProcessGrid_ColumnHeaderMouseClick;
         _processGrid.SelectionChanged += async (_, _) => await HandleProcessSelectionChangedAsync();
 
-        var gridHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(1), BackColor = Color.FromArgb(215, 222, 232) };
-        gridHost.Controls.Add(_processGrid);
-        _processSplit.Panel1.Controls.Add(gridHost);
-
-        // Right-hand Process Details & Termination Panel
-        var detailContainer = new Panel
+        var gridCard = new ModernCardPanel
         {
             Dock = DockStyle.Fill,
-            BackColor = Color.White,
-            BorderStyle = BorderStyle.FixedSingle,
-            Padding = new Padding(12)
+            Padding = new Padding(1)
         };
+        gridCard.Controls.Add(_processGrid);
+        _processSplit.Panel1.Controls.Add(gridCard);
 
-        _procHeaderLabel = new Label
+        // Right Process Details Card
+        var detailCard = new ModernCardPanel
         {
-            Text = "Select a process to inspect details",
-            Font = new Font("Segoe UI", 11F, FontStyle.Bold),
-            ForeColor = Color.FromArgb(15, 23, 42),
-            Dock = DockStyle.Top,
-            Height = 28,
-            AutoEllipsis = true
+            Dock = DockStyle.Fill,
+            Padding = new Padding(LogicalToDeviceUnits(14))
         };
 
-        _procProtectionBanner = new Label
+        var headerArea = new TableLayoutPanel
         {
-            Text = "Protection status will appear here when a process is selected.",
             Dock = DockStyle.Top,
-            Height = 46,
-            BackColor = Color.FromArgb(241, 245, 249),
-            ForeColor = Color.FromArgb(51, 65, 85),
-            Padding = new Padding(8, 6, 8, 6),
-            Font = new Font("Segoe UI", 8.5F, FontStyle.Regular)
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            RowCount = 2,
+            Margin = new Padding(0)
+        };
+        headerArea.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+
+        _procHeaderLabel = UiHelpers.CreateLabel(
+            "Select a process to inspect details",
+            11.5F,
+            FontStyle.Bold,
+            Color.FromArgb(15, 23, 42));
+        _procHeaderLabel.Dock = DockStyle.Top;
+        _procHeaderLabel.AutoSize = true;
+        _procHeaderLabel.AutoEllipsis = true;
+        _procHeaderLabel.Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(8));
+
+        _procProtectionCard = new ModernCardPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = Color.FromArgb(248, 250, 252),
+            BorderColor = Color.FromArgb(226, 232, 240),
+            Padding = new Padding(LogicalToDeviceUnits(10), LogicalToDeviceUnits(8), LogicalToDeviceUnits(10), LogicalToDeviceUnits(8)),
+            Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(8))
         };
 
-        var detailScroll = new Panel
+        _procProtectionBanner = UiHelpers.CreateLabel(
+            "Protection status and security boundaries appear here when a process is selected.",
+            8.5F,
+            FontStyle.Regular,
+            Color.FromArgb(71, 85, 105));
+        _procProtectionBanner.Dock = DockStyle.Top;
+        _procProtectionBanner.AutoSize = true;
+        _procProtectionCard.Controls.Add(_procProtectionBanner);
+
+        headerArea.Controls.Add(_procHeaderLabel, 0, 0);
+        headerArea.Controls.Add(_procProtectionCard, 0, 1);
+
+        _procDetailScroll = new Panel
         {
             Dock = DockStyle.Fill,
             AutoScroll = true,
-            Padding = new Padding(0, 8, 0, 8)
+            Padding = new Padding(0, LogicalToDeviceUnits(4), 0, LogicalToDeviceUnits(4))
         };
 
         _procDetailsTable = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
             AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 2,
             RowCount = 0,
             Padding = new Padding(0)
         };
-        _procDetailsTable.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130));
-        _procDetailsTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        _procDetailsTable.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _procDetailsTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
 
         string[] detailKeys =
         [
@@ -603,74 +738,95 @@ public sealed class MainForm : Form
             AddKeyValueRow(_procDetailsTable, key, _detailValueLabels);
         }
 
-        detailScroll.Resize += (_, _) =>
-        {
-            int maxWidth = Math.Max(140, detailScroll.ClientSize.Width - 155);
-            foreach (Label lbl in _detailValueLabels.Values)
-            {
-                lbl.MaximumSize = new Size(maxWidth, 0);
-            }
-        };
+        _procDetailScroll.Resize += (_, _) => SyncProcessDetailWrapWidths();
+        _procDetailScroll.Controls.Add(_procDetailsTable);
 
-        detailScroll.Controls.Add(_procDetailsTable);
-
-        var actionPanel = new Panel
+        // Bottom Action Area (AutoSize so button never clips)
+        var actionPanel = new TableLayoutPanel
         {
             Dock = DockStyle.Bottom,
-            Height = 76,
-            Padding = new Padding(0, 8, 0, 0),
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            RowCount = 3,
+            Padding = new Padding(0, LogicalToDeviceUnits(8), 0, 0),
             BackColor = Color.White
         };
+        actionPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
 
-        _endProcessHintLabel = new Label
+        var divider = new Panel
         {
-            Text = "Select a non-protected user process to enable termination.",
-            ForeColor = Color.FromArgb(100, 116, 139),
-            Font = new Font("Segoe UI", 8.5F, FontStyle.Regular),
             Dock = DockStyle.Top,
-            Height = 34
+            Height = 1,
+            BackColor = Color.FromArgb(226, 232, 240),
+            Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(8))
         };
+
+        _endProcessHintLabel = UiHelpers.CreateLabel(
+            "Select a non-protected user process to enable termination.",
+            8.5F,
+            FontStyle.Regular,
+            Color.FromArgb(100, 116, 139));
+        _endProcessHintLabel.Dock = DockStyle.Top;
+        _endProcessHintLabel.AutoSize = true;
+        _endProcessHintLabel.Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(8));
 
         _endProcessButton = new Button
         {
             Text = "End Process...",
+            UseMnemonic = false,
             Enabled = false,
-            Dock = DockStyle.Bottom,
-            Height = 34,
-            BackColor = Color.FromArgb(185, 28, 28),
-            ForeColor = Color.White,
+            Dock = DockStyle.Top,
+            Height = LogicalToDeviceUnits(38),
             FlatStyle = FlatStyle.Flat,
-            Font = new Font("Segoe UI", 9.5F, FontStyle.Bold)
+            Font = new Font("Segoe UI", 9.5F, FontStyle.Bold),
+            Cursor = Cursors.Hand
         };
         _endProcessButton.FlatAppearance.BorderSize = 0;
+        SetEndProcessButtonVisualState(false);
         _endProcessButton.Click += async (_, _) => await RequestTerminateSelectedProcessAsync();
 
-        actionPanel.Controls.AddRange([_endProcessHintLabel, _endProcessButton]);
+        actionPanel.Controls.Add(divider, 0, 0);
+        actionPanel.Controls.Add(_endProcessHintLabel, 0, 1);
+        actionPanel.Controls.Add(_endProcessButton, 0, 2);
 
-        detailContainer.Controls.Add(detailScroll);
-        detailContainer.Controls.Add(actionPanel);
-        detailContainer.Controls.Add(_procProtectionBanner);
-        detailContainer.Controls.Add(_procHeaderLabel);
+        detailCard.Resize += (_, _) =>
+        {
+            int bannerMax = Math.Max(140, detailCard.ClientSize.Width - LogicalToDeviceUnits(52));
+            _procProtectionBanner.MaximumSize = new Size(bannerMax, 0);
+            _endProcessHintLabel.MaximumSize = new Size(bannerMax, 0);
+        };
 
-        _processSplit.Panel2.Controls.Add(detailContainer);
-        tab.Controls.Add(_processSplit);
+        detailCard.Controls.Add(_procDetailScroll);
+        detailCard.Controls.Add(actionPanel);
+        detailCard.Controls.Add(headerArea);
+
+        _processSplit.Panel2.Controls.Add(detailCard);
+        page.Controls.Add(_processSplit);
+        return page;
     }
 
-    private void BuildPerformanceTab(TabPage tab)
+    private Panel BuildPerformancePage()
     {
+        var page = new Panel { BackColor = Color.FromArgb(243, 245, 249) };
+
         var layout = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             RowCount = 3,
             ColumnCount = 2
         };
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 54));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 46));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 52F));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 48F));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        _cpuHistoryChart = new MetricsHistoryChart { Dock = DockStyle.Fill, Margin = new Padding(4) };
+        _cpuHistoryChart = new MetricsHistoryChart
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 0, LogicalToDeviceUnits(6), LogicalToDeviceUnits(8))
+        };
         _cpuHistoryChart.Configure(
             "CPU Utilization History (%)",
             "Total CPU",
@@ -678,7 +834,11 @@ public sealed class MainForm : Form
             "Kernel",
             Color.FromArgb(220, 38, 38));
 
-        _memHistoryChart = new MetricsHistoryChart { Dock = DockStyle.Fill, Margin = new Padding(4) };
+        _memHistoryChart = new MetricsHistoryChart
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(LogicalToDeviceUnits(6), 0, 0, LogicalToDeviceUnits(8))
+        };
         _memHistoryChart.Configure(
             "Physical Memory Utilization History (%)",
             "RAM In Use",
@@ -690,11 +850,13 @@ public sealed class MainForm : Form
         Panel cpuDetailCard = BuildPerfDetailCard(
             "CPU & Kernel Execution Details",
             ["Total CPU", "Kernel Time", "User Time", "Logical Processors", "System Processes", "System Threads", "System Handles", "System Uptime"],
+            new Padding(0, 0, LogicalToDeviceUnits(6), LogicalToDeviceUnits(4)),
             out var cpuLabels);
 
         Panel memDetailCard = BuildPerfDetailCard(
             "Physical, Commit & Kernel Pool Memory",
             ["Total Physical RAM", "Available Physical RAM", "In Use Physical RAM", "Commit Charge", "System Cache", "Kernel Paged Pool", "Kernel Nonpaged Pool", "OS Memory Page Size"],
+            new Padding(LogicalToDeviceUnits(6), 0, 0, LogicalToDeviceUnits(4)),
             out var memLabels);
 
         foreach (var kv in cpuLabels) _perfValueLabels[kv.Key] = kv.Value;
@@ -703,161 +865,184 @@ public sealed class MainForm : Form
         layout.Controls.Add(cpuDetailCard, 0, 1);
         layout.Controls.Add(memDetailCard, 1, 1);
 
-        _perfSourceNoteLabel = new Label
-        {
-            Dock = DockStyle.Fill,
-            Text = "Telemetry Source: Initializing...",
-            ForeColor = Color.FromArgb(71, 85, 105),
-            TextAlign = ContentAlignment.MiddleLeft,
-            Padding = new Padding(6, 0, 0, 0)
-        };
+        _perfSourceNoteLabel = UiHelpers.CreateLabel(
+            "Telemetry Source: Initializing...",
+            8.5F,
+            FontStyle.Regular,
+            Color.FromArgb(71, 85, 105));
+        _perfSourceNoteLabel.Dock = DockStyle.Fill;
+        _perfSourceNoteLabel.Padding = new Padding(LogicalToDeviceUnits(2), LogicalToDeviceUnits(6), 0, 0);
         layout.SetColumnSpan(_perfSourceNoteLabel, 2);
         layout.Controls.Add(_perfSourceNoteLabel, 0, 2);
 
-        tab.Controls.Add(layout);
+        page.Controls.Add(layout);
+        return page;
     }
 
-    private static Panel BuildPerfDetailCard(
+    private Panel BuildPerfDetailCard(
         string heading,
         string[] keys,
+        Padding margin,
         out Dictionary<string, Label> labels)
     {
         labels = new Dictionary<string, Label>();
-        var card = new Panel
+        var card = new ModernCardPanel
         {
             Dock = DockStyle.Fill,
-            BackColor = Color.White,
-            BorderStyle = BorderStyle.FixedSingle,
-            Margin = new Padding(4),
-            Padding = new Padding(12)
+            Margin = margin,
+            Padding = new Padding(LogicalToDeviceUnits(14))
         };
 
-        var title = new Label
+        Label title = UiHelpers.CreateLabel(heading, 10.5F, FontStyle.Bold, Color.FromArgb(15, 23, 42));
+        title.Dock = DockStyle.Top;
+        title.Padding = new Padding(0, 0, 0, LogicalToDeviceUnits(8));
+
+        var scroll = new Panel
         {
-            Text = heading,
-            Font = new Font("Segoe UI", 10F, FontStyle.Bold),
-            ForeColor = Color.FromArgb(15, 23, 42),
-            Dock = DockStyle.Top,
-            Height = 26
+            Dock = DockStyle.Fill,
+            AutoScroll = true
         };
 
         var table = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill,
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 2,
-            RowCount = 0,
-            AutoScroll = true
+            RowCount = 0
         };
-        table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 180));
-        table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        table.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
 
         foreach (string key in keys)
         {
             AddKeyValueRow(table, key, labels);
         }
 
-        card.Controls.Add(table);
+        scroll.Controls.Add(table);
+        card.Controls.Add(scroll);
         card.Controls.Add(title);
         return card;
     }
 
-    private void BuildServicesTab(TabPage tab)
+    private Panel BuildServicesPage()
     {
-        var bannerPanel = new Panel
+        var page = new Panel { BackColor = Color.FromArgb(243, 245, 249) };
+
+        var bannerCard = new ModernCardPanel
         {
             Dock = DockStyle.Top,
-            Height = 38,
-            BackColor = Color.FromArgb(239, 246, 255),
-            BorderStyle = BorderStyle.FixedSingle,
-            Padding = new Padding(10, 6, 10, 6)
-        };
-
-        var bannerLabel = new Label
-        {
-            Text = "Read-Only Windows Services View — Service Control Manager (SCM) status only. Starting, stopping, or reconfiguring services is disabled.",
-            ForeColor = Color.FromArgb(30, 64, 175),
-            Font = new Font("Segoe UI", 9F, FontStyle.Bold),
-            Location = new Point(10, 9),
-            Size = new Size(400, 20),
-            AutoEllipsis = true
-        };
-
-        var filterLabel = new Label
-        {
-            Text = "Status:",
             AutoSize = true,
-            Location = new Point(bannerPanel.Width - 195, 10),
-            ForeColor = Color.FromArgb(30, 64, 175)
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = Color.FromArgb(239, 246, 255),
+            BorderColor = Color.FromArgb(191, 219, 254),
+            Padding = new Padding(LogicalToDeviceUnits(12), LogicalToDeviceUnits(8), LogicalToDeviceUnits(12), LogicalToDeviceUnits(8)),
+            Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(8))
         };
+
+        var bannerLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            ColumnCount = 2,
+            RowCount = 1
+        };
+        bannerLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        bannerLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+        Label bannerLabel = UiHelpers.CreateLabel(
+            "Read-Only Windows Services View — Service Control Manager (SCM) status only. Starting, stopping, or modifying services is disabled.",
+            9F,
+            FontStyle.Bold,
+            Color.FromArgb(30, 64, 175));
+        bannerLabel.Dock = DockStyle.Fill;
+        bannerLabel.AutoEllipsis = true;
+        bannerLabel.Margin = new Padding(0, LogicalToDeviceUnits(4), LogicalToDeviceUnits(12), 0);
+
+        var rightFilter = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = new Padding(0)
+        };
+
+        Label filterLabel = UiHelpers.CreateLabel("Status:", 9F, FontStyle.Bold, Color.FromArgb(30, 64, 175));
+        filterLabel.Margin = new Padding(0, LogicalToDeviceUnits(4), LogicalToDeviceUnits(6), 0);
 
         _serviceStatusFilter = new ComboBox
         {
             DropDownStyle = ComboBoxStyle.DropDownList,
-            Width = 120,
-            Location = new Point(bannerPanel.Width - 135, 6)
+            Width = LogicalToDeviceUnits(120),
+            Font = new Font("Segoe UI", 9F, FontStyle.Regular)
         };
         _serviceStatusFilter.Items.AddRange(["All", "Running", "Stopped", "Paused"]);
         _serviceStatusFilter.SelectedIndex = 0;
         _serviceStatusFilter.SelectedIndexChanged += (_, _) => ApplyServiceFilter();
 
-        bannerPanel.Resize += (_, _) =>
-        {
-            _serviceStatusFilter.Left = bannerPanel.ClientSize.Width - _serviceStatusFilter.Width - 10;
-            filterLabel.Left = _serviceStatusFilter.Left - filterLabel.Width - 6;
-            bannerLabel.Width = Math.Max(200, filterLabel.Left - 20);
-        };
-        bannerPanel.Controls.AddRange([bannerLabel, filterLabel, _serviceStatusFilter]);
+        rightFilter.Controls.AddRange([filterLabel, _serviceStatusFilter]);
+        bannerLayout.Controls.Add(bannerLabel, 0, 0);
+        bannerLayout.Controls.Add(rightFilter, 1, 0);
+        bannerCard.Controls.Add(bannerLayout);
 
-        _serviceErrorBanner = new Label
+        _serviceErrorCard = new ModernCardPanel
         {
             Dock = DockStyle.Top,
-            Height = 26,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Visible = false,
             BackColor = Color.FromArgb(254, 242, 242),
-            ForeColor = Color.FromArgb(153, 27, 27),
-            Padding = new Padding(10, 4, 10, 4)
+            BorderColor = Color.FromArgb(254, 202, 202),
+            Padding = new Padding(LogicalToDeviceUnits(10), LogicalToDeviceUnits(6), LogicalToDeviceUnits(10), LogicalToDeviceUnits(6))
+        };
+        _serviceErrorBanner = UiHelpers.CreateLabel(string.Empty, 8.5F, FontStyle.Regular, Color.FromArgb(153, 27, 27));
+        _serviceErrorBanner.Dock = DockStyle.Top;
+        _serviceErrorCard.Controls.Add(_serviceErrorBanner);
+
+        var splitHost = new Panel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(0, LogicalToDeviceUnits(8), 0, 0)
         };
 
         _serviceSplit = new SplitContainer
         {
             Dock = DockStyle.Fill,
             Orientation = Orientation.Vertical,
-            SplitterWidth = 6,
-            BackColor = Color.FromArgb(226, 232, 240)
+            SplitterWidth = LogicalToDeviceUnits(8),
+            BackColor = Color.FromArgb(243, 245, 249)
         };
+        _serviceSplit.SizeChanged += (_, _) => TryInitializeServiceSplit();
 
         _serviceGrid = new BufferedDataGridView { Dock = DockStyle.Fill };
         _serviceGrid.Columns.AddRange([
-            CreateColumn("DisplayName", "Display Name", 240, DataGridViewContentAlignment.MiddleLeft, DataGridViewAutoSizeColumnMode.Fill),
+            CreateColumn("DisplayName", "Display Name", 220, DataGridViewContentAlignment.MiddleLeft, DataGridViewAutoSizeColumnMode.Fill),
             CreateColumn("ServiceName", "Service Name", 150, DataGridViewContentAlignment.MiddleLeft),
-            CreateColumn("Status", "Status", 95, DataGridViewContentAlignment.MiddleLeft),
-            CreateColumn("StartupType", "Startup Type", 105, DataGridViewContentAlignment.MiddleLeft),
-            CreateColumn("ServiceType", "Type", 130, DataGridViewContentAlignment.MiddleLeft),
-            CreateColumn("CanStop", "Can Stop", 76, DataGridViewContentAlignment.MiddleCenter)
+            CreateColumn("Status", "Status", 96, DataGridViewContentAlignment.MiddleLeft),
+            CreateColumn("StartupType", "Startup Type", 115, DataGridViewContentAlignment.MiddleLeft),
+            CreateColumn("ServiceType", "Type", 135, DataGridViewContentAlignment.MiddleLeft),
+            CreateColumn("CanStop", "Can Stop", 82, DataGridViewContentAlignment.MiddleCenter)
         ]);
         _serviceGrid.SelectionChanged += (_, _) => UpdateSelectedServiceDetails();
 
-        var serviceGridHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(1), BackColor = Color.FromArgb(215, 222, 232) };
-        serviceGridHost.Controls.Add(_serviceGrid);
-        _serviceSplit.Panel1.Controls.Add(serviceGridHost);
+        var serviceGridCard = new ModernCardPanel { Dock = DockStyle.Fill, Padding = new Padding(1) };
+        serviceGridCard.Controls.Add(_serviceGrid);
+        _serviceSplit.Panel1.Controls.Add(serviceGridCard);
 
-        var serviceDetailCard = new Panel
+        var serviceDetailCard = new ModernCardPanel
         {
             Dock = DockStyle.Fill,
-            BackColor = Color.White,
-            BorderStyle = BorderStyle.FixedSingle,
-            Padding = new Padding(12)
+            Padding = new Padding(LogicalToDeviceUnits(14))
         };
 
-        _serviceDetailHeader = new Label
-        {
-            Text = "Select a service to view read-only details",
-            Font = new Font("Segoe UI", 10.5F, FontStyle.Bold),
-            ForeColor = Color.FromArgb(15, 23, 42),
-            Dock = DockStyle.Top,
-            Height = 28,
-            AutoEllipsis = true
-        };
+        _serviceDetailHeader = UiHelpers.CreateLabel(
+            "Select a service to view read-only details",
+            11F,
+            FontStyle.Bold,
+            Color.FromArgb(15, 23, 42));
+        _serviceDetailHeader.Dock = DockStyle.Top;
+        _serviceDetailHeader.AutoEllipsis = true;
+        _serviceDetailHeader.Padding = new Padding(0, 0, 0, LogicalToDeviceUnits(8));
 
         _serviceDetailsBox = new TextBox
         {
@@ -867,6 +1052,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill,
             BorderStyle = BorderStyle.None,
             BackColor = Color.White,
+            ForeColor = Color.FromArgb(30, 41, 59),
             Font = new Font("Segoe UI", 9.5F, FontStyle.Regular),
             Text = "Choose a Windows service from the list to inspect its status, startup mode, and service dependency graph."
         };
@@ -875,22 +1061,31 @@ public sealed class MainForm : Form
         serviceDetailCard.Controls.Add(_serviceDetailHeader);
         _serviceSplit.Panel2.Controls.Add(serviceDetailCard);
 
-        tab.Controls.Add(_serviceSplit);
-        tab.Controls.Add(_serviceErrorBanner);
-        tab.Controls.Add(bannerPanel);
+        splitHost.Controls.Add(_serviceSplit);
+        page.Controls.Add(splitHost);
+        page.Controls.Add(_serviceErrorCard);
+        page.Controls.Add(bannerCard);
+        return page;
     }
 
-    private static void BuildHelpTab(TabPage tab)
+    private Panel BuildHelpPage()
     {
+        var page = new Panel { BackColor = Color.FromArgb(243, 245, 249) };
+        var card = new ModernCardPanel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(LogicalToDeviceUnits(18))
+        };
+
         var box = new RichTextBox
         {
             Dock = DockStyle.Fill,
             ReadOnly = true,
             BorderStyle = BorderStyle.None,
             BackColor = Color.White,
+            ForeColor = Color.FromArgb(15, 23, 42),
             Font = new Font("Segoe UI", 10F, FontStyle.Regular),
-            DetectUrls = false,
-            Padding = new Padding(16)
+            DetectUrls = false
         };
 
         box.Text =
@@ -917,23 +1112,102 @@ public sealed class MainForm : Form
             "• No automatic privilege elevation (UAC bypass or elevation prompts).\n" +
             "• No network communication — all telemetry stays local to this desktop session.";
 
-        tab.Controls.Add(box);
+        card.Controls.Add(box);
+        page.Controls.Add(card);
+        return page;
     }
 
     private StatusStrip BuildStatusStrip()
     {
-        var strip = new StatusStrip { BackColor = Color.FromArgb(241, 245, 249) };
+        var strip = new StatusStrip
+        {
+            BackColor = Color.White,
+            SizingGrip = false,
+            Padding = new Padding(LogicalToDeviceUnits(10), LogicalToDeviceUnits(3), LogicalToDeviceUnits(10), LogicalToDeviceUnits(3))
+        };
         _statusMainLabel = new ToolStripStatusLabel("Ready — collecting local Windows telemetry...")
         {
             Spring = true,
-            TextAlign = ContentAlignment.MiddleLeft
+            TextAlign = ContentAlignment.MiddleLeft,
+            ForeColor = Color.FromArgb(51, 65, 85)
         };
-        _statusRightLabel = new ToolStripStatusLabel("Local Only | Read-Only Services | Safe Termination Policy Active")
+        _statusRightLabel = new ToolStripStatusLabel("Local Only  •  Read-Only Services  •  Safe Termination Policy Active")
         {
-            ForeColor = Color.FromArgb(71, 85, 105)
+            ForeColor = Color.FromArgb(100, 116, 139)
         };
         strip.Items.AddRange([_statusMainLabel, _statusRightLabel]);
         return strip;
+    }
+
+    private void ApplyGridColumnScaling()
+    {
+        ScaleGridColumns(_processGrid, [180, 78, 140, 78, 112, 112, 82, 76]);
+        ScaleGridColumns(_serviceGrid, [220, 150, 96, 115, 135, 82]);
+    }
+
+    private void ScaleGridColumns(DataGridView grid, int[] logicalWidths)
+    {
+        for (int i = 0; i < Math.Min(grid.Columns.Count, logicalWidths.Length); i++)
+        {
+            int scaled = LogicalToDeviceUnits(logicalWidths[i]);
+            grid.Columns[i].MinimumWidth = Math.Min(scaled, LogicalToDeviceUnits(64));
+            if (grid.Columns[i].AutoSizeMode != DataGridViewAutoSizeColumnMode.Fill)
+            {
+                grid.Columns[i].Width = scaled;
+            }
+            else
+            {
+                grid.Columns[i].MinimumWidth = scaled;
+            }
+        }
+    }
+
+    private void TryInitializeProcessSplit()
+    {
+        if (_processSplitInitialized || _processSplit.Width <= 0)
+        {
+            return;
+        }
+
+        int p1Min = LogicalToDeviceUnits(480);
+        int p2Min = LogicalToDeviceUnits(320);
+        if (_processSplit.Width > p1Min + p2Min + _processSplit.SplitterWidth)
+        {
+            ApplySafeSplitterDistance(_processSplit, (int)(_processSplit.Width * 0.63), p1Min, p2Min);
+            _processSplitInitialized = true;
+            SyncProcessDetailWrapWidths();
+        }
+    }
+
+    private void TryInitializeServiceSplit()
+    {
+        if (_serviceSplitInitialized || _serviceSplit.Width <= 0)
+        {
+            return;
+        }
+
+        int p1Min = LogicalToDeviceUnits(480);
+        int p2Min = LogicalToDeviceUnits(300);
+        if (_serviceSplit.Width > p1Min + p2Min + _serviceSplit.SplitterWidth)
+        {
+            ApplySafeSplitterDistance(_serviceSplit, (int)(_serviceSplit.Width * 0.64), p1Min, p2Min);
+            _serviceSplitInitialized = true;
+        }
+    }
+
+    private void SyncProcessDetailWrapWidths()
+    {
+        if (_procDetailScroll is null || _procDetailsTable is null)
+        {
+            return;
+        }
+
+        int labelColWidth = LogicalToDeviceUnits(145);
+        int maxWidth = Math.Max(LogicalToDeviceUnits(140), _procDetailScroll.ClientSize.Width - labelColWidth - LogicalToDeviceUnits(28));
+        foreach (Label lbl in _detailValueLabels.Values)
+        {
+            lbl.MaximumSize = new Size(maxWidth, 0);
+        }
     }
 
     private async Task RefreshDataAsync(bool includeServices)
@@ -950,7 +1224,7 @@ public sealed class MainForm : Form
 
         _isRefreshing = true;
         _tickCounter++;
-        bool shouldRefreshServices = includeServices || (_tabControl.SelectedIndex == 2 && _tickCounter % 5 == 0);
+        bool shouldRefreshServices = includeServices || (_activeTabIndex == 2 && _tickCounter % 5 == 0);
 
         try
         {
@@ -982,7 +1256,7 @@ public sealed class MainForm : Form
             {
                 (IReadOnlyList<ServiceEntry> services, string? svcError) = await svcTask;
                 _allServices = services;
-                _serviceErrorBanner.Visible = !string.IsNullOrEmpty(svcError);
+                _serviceErrorCard.Visible = !string.IsNullOrEmpty(svcError);
                 _serviceErrorBanner.Text = svcError ?? string.Empty;
                 ApplyServiceFilter();
             }
@@ -1001,7 +1275,7 @@ public sealed class MainForm : Form
             }
 
             _toolbarSummaryLabel.Text =
-                $"{_allProcesses.Count} processes  |  {_allServices.Count} services  |  Updated {snapshot.CapturedAtLocal:HH:mm:ss}";
+                $"{_allProcesses.Count} processes  •  {_allServices.Count} services  •  {snapshot.CapturedAtLocal:HH:mm:ss}";
 
             _statusMainLabel.Text = string.IsNullOrEmpty(snapshot.WarningNote)
                 ? $"Last refresh succeeded at {snapshot.CapturedAtLocal:HH:mm:ss} ({snapshot.CpuTelemetrySource})"
@@ -1029,9 +1303,9 @@ public sealed class MainForm : Form
         if (s.CpuTotalPercent.HasValue)
         {
             _cpuKpiValueLabel.Text = $"{s.CpuTotalPercent.Value:0.0}%";
-            _cpuProgressBar.Value = Math.Clamp((int)Math.Round(s.CpuTotalPercent.Value), 0, 100);
+            _cpuProgressBar.Percent = s.CpuTotalPercent.Value;
             _cpuKpiSubLabel.Text = s.CpuKernelPercent.HasValue && s.CpuUserPercent.HasValue
-                ? $"Kernel: {s.CpuKernelPercent.Value:0.0}% | User: {s.CpuUserPercent.Value:0.0}%"
+                ? $"Kernel: {s.CpuKernelPercent.Value:0.0}%  •  User: {s.CpuUserPercent.Value:0.0}%"
                 : s.CpuTelemetrySource;
         }
         else
@@ -1043,7 +1317,7 @@ public sealed class MainForm : Form
         if (s.MemoryUsagePercent.HasValue && s.TotalPhysicalBytes.HasValue && s.UsedPhysicalBytes.HasValue)
         {
             _memKpiValueLabel.Text = $"{s.MemoryUsagePercent.Value:0.0}%";
-            _memProgressBar.Value = Math.Clamp((int)Math.Round(s.MemoryUsagePercent.Value), 0, 100);
+            _memProgressBar.Percent = s.MemoryUsagePercent.Value;
             _memKpiSubLabel.Text =
                 $"{MetricFormatter.FormatBytes(s.UsedPhysicalBytes)} / {MetricFormatter.FormatBytes(s.TotalPhysicalBytes)} " +
                 $"(Free: {MetricFormatter.FormatBytes(s.AvailablePhysicalBytes)})";
@@ -1058,16 +1332,15 @@ public sealed class MainForm : Form
             ? $"{MetricFormatter.FormatBytes(s.CommitTotalBytes)} / {MetricFormatter.FormatBytes(s.CommitLimitBytes)}"
             : "Unavailable";
         _commitKpiSubLabel.Text = s.KernelPagedBytes.HasValue
-            ? $"Paged: {MetricFormatter.FormatBytes(s.KernelPagedBytes)} | Nonpaged: {MetricFormatter.FormatBytes(s.KernelNonpagedBytes)}"
+            ? $"Paged: {MetricFormatter.FormatBytes(s.KernelPagedBytes)}  •  Nonpaged: {MetricFormatter.FormatBytes(s.KernelNonpagedBytes)}"
             : "Kernel pool metrics unavailable";
 
         uint procDisplay = s.SystemProcessCount ?? (uint)_allProcesses.Count;
-        _sysKpiValueLabel.Text = $"{procDisplay} Processes  |  {s.LogicalProcessorCount} Cores";
+        _sysKpiValueLabel.Text = $"{procDisplay} Processes  •  {s.LogicalProcessorCount} Cores";
         _sysKpiSubLabel.Text = s.SystemThreadCount.HasValue && s.SystemHandleCount.HasValue
-            ? $"Threads: {s.SystemThreadCount.Value:N0} | Handles: {s.SystemHandleCount.Value:N0} | Up: {MetricFormatter.FormatTimeSpan(s.SystemUptime)}"
+            ? $"Threads: {s.SystemThreadCount.Value:N0}  •  Handles: {s.SystemHandleCount.Value:N0}  •  Up: {MetricFormatter.FormatTimeSpan(s.SystemUptime)}"
             : $"Uptime: {MetricFormatter.FormatTimeSpan(s.SystemUptime)}";
 
-        // Update Performance tab charts and detail table
         double[]? kernelSeries = history.Any(h => h.CpuKernelPercent.HasValue)
             ? history.Select(h => h.CpuKernelPercent ?? 0.0).ToArray()
             : null;
@@ -1143,7 +1416,7 @@ public sealed class MainForm : Form
                 }
                 else if (p.IsProtectedOrCritical)
                 {
-                    row.DefaultCellStyle.ForeColor = Color.FromArgb(85, 98, 118);
+                    row.DefaultCellStyle.ForeColor = Color.FromArgb(100, 116, 139);
                 }
 
                 rows.Add(row);
@@ -1286,7 +1559,7 @@ public sealed class MainForm : Form
         if (_processGrid.SelectedRows.Count == 0 || _processGrid.SelectedRows[0].Tag is not ProcessEntry entry)
         {
             _selectedPid = null;
-            _endProcessButton.Enabled = false;
+            SetEndProcessButtonVisualState(false);
             return;
         }
 
@@ -1325,22 +1598,24 @@ public sealed class MainForm : Form
 
     private void RenderProcessDetails(ProcessDetailInfo d)
     {
-        _procHeaderLabel.Text = $"{d.Name} (PID {d.Pid})";
+        _procHeaderLabel.Text = $"{d.Name}  (PID {d.Pid})";
 
         if (d.IsProtectedOrCritical)
         {
-            _procProtectionBanner.BackColor = Color.FromArgb(254, 243, 199);
+            _procProtectionCard.BackColor = Color.FromArgb(255, 251, 235);
+            _procProtectionCard.BorderColor = Color.FromArgb(253, 230, 138);
             _procProtectionBanner.ForeColor = Color.FromArgb(146, 64, 14);
             _procProtectionBanner.Text = $"Protected / Critical Process: {d.ProtectionReason}";
-            _endProcessButton.Enabled = false;
-            _endProcessHintLabel.Text = "Termination is disabled for protected or critical Windows processes.";
+            SetEndProcessButtonVisualState(false);
+            _endProcessHintLabel.Text = "Termination is blocked for protected or critical Windows processes.";
         }
         else
         {
-            _procProtectionBanner.BackColor = Color.FromArgb(236, 253, 245);
+            _procProtectionCard.BackColor = Color.FromArgb(236, 253, 245);
+            _procProtectionCard.BorderColor = Color.FromArgb(167, 243, 208);
             _procProtectionBanner.ForeColor = Color.FromArgb(6, 95, 70);
             _procProtectionBanner.Text = "Standard / Non-Critical Process: Eligible for user-confirmed termination (subject to Windows permissions).";
-            _endProcessButton.Enabled = true;
+            SetEndProcessButtonVisualState(true);
             _endProcessHintLabel.Text = "Clicking 'End Process...' opens a confirmation warning before requesting termination.";
         }
 
@@ -1371,11 +1646,23 @@ public sealed class MainForm : Form
     private void ShowProcessExitedInDetails(int pid)
     {
         _procHeaderLabel.Text = $"Process PID {pid} (Exited)";
-        _procProtectionBanner.BackColor = Color.FromArgb(241, 245, 249);
+        _procProtectionCard.BackColor = Color.FromArgb(248, 250, 252);
+        _procProtectionCard.BorderColor = Color.FromArgb(226, 232, 240);
         _procProtectionBanner.ForeColor = Color.FromArgb(71, 85, 105);
         _procProtectionBanner.Text = "This process is no longer running.";
-        _endProcessButton.Enabled = false;
+        SetEndProcessButtonVisualState(false);
         _endProcessHintLabel.Text = "The selected process has exited.";
+    }
+
+    private void SetEndProcessButtonVisualState(bool enabled)
+    {
+        _endProcessButton.Enabled = enabled;
+        _endProcessButton.BackColor = enabled
+            ? Color.FromArgb(220, 38, 38)
+            : Color.FromArgb(226, 232, 240);
+        _endProcessButton.ForeColor = enabled
+            ? Color.White
+            : Color.FromArgb(100, 116, 139);
     }
 
     private async Task RequestTerminateSelectedProcessAsync()
@@ -1423,7 +1710,7 @@ public sealed class MainForm : Form
             return;
         }
 
-        _endProcessButton.Enabled = false;
+        SetEndProcessButtonVisualState(false);
         ProcessTerminationResult result = await _processService.TerminateProcessAsync(detail.Pid, detail.Name);
         if (IsDisposed)
         {
@@ -1566,6 +1853,7 @@ public sealed class MainForm : Form
     {
         _isPaused = !_isPaused;
         _pauseResumeButton.Text = _isPaused ? "Resume" : "Pause";
+        _pauseResumeButton.BackColor = _isPaused ? Color.FromArgb(239, 246, 255) : Color.White;
         _statusMainLabel.Text = _isPaused
             ? "Auto-refresh paused by user. Click Resume or Refresh Now to update."
             : "Auto-refresh resumed.";
@@ -1598,24 +1886,11 @@ public sealed class MainForm : Form
         int rowIndex = table.RowCount++;
         table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        var keyLabel = new Label
-        {
-            Text = key + ":",
-            Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
-            ForeColor = Color.FromArgb(71, 85, 105),
-            AutoSize = true,
-            Margin = new Padding(0, 4, 8, 4)
-        };
+        Label keyLabel = UiHelpers.CreateLabel(key + ":", 8.5F, FontStyle.Bold, Color.FromArgb(71, 85, 105));
+        keyLabel.Margin = new Padding(0, 4, 12, 4);
 
-        var valLabel = new Label
-        {
-            Text = "—",
-            Font = new Font("Segoe UI", 8.5F, FontStyle.Regular),
-            ForeColor = Color.FromArgb(15, 23, 42),
-            AutoSize = true,
-            MaximumSize = new Size(310, 0),
-            Margin = new Padding(0, 4, 0, 4)
-        };
+        Label valLabel = UiHelpers.CreateLabel("—", 8.5F, FontStyle.Regular, Color.FromArgb(15, 23, 42));
+        valLabel.Margin = new Padding(0, 4, 0, 4);
 
         valueRegistry[key] = valLabel;
         table.Controls.Add(keyLabel, 0, rowIndex);

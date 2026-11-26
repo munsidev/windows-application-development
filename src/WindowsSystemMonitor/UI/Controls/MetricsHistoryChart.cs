@@ -4,6 +4,7 @@ namespace WindowsSystemMonitor.UI.Controls;
 
 /// <summary>
 /// Lightweight double-buffered GDI+ line/area chart for displaying rolling 0-100% CPU and Memory history.
+/// Scales padding and stroke metrics dynamically using LogicalToDeviceUnits for sharp High-DPI output.
 /// </summary>
 internal sealed class MetricsHistoryChart : Control
 {
@@ -25,7 +26,6 @@ internal sealed class MetricsHistoryChart : Control
             | ControlStyles.ResizeRedraw,
             true);
         BackColor = Color.White;
-        MinimumSize = new Size(220, 140);
     }
 
     public void Configure(
@@ -59,53 +59,57 @@ internal sealed class MetricsHistoryChart : Control
         g.SmoothingMode = SmoothingMode.AntiAlias;
 
         Rectangle bounds = ClientRectangle;
-        if (bounds.Width < 40 || bounds.Height < 40)
+        if (bounds.Width < 80 || bounds.Height < 80)
         {
             return;
         }
 
-        using var borderPen = new Pen(Color.FromArgb(220, 226, 235), 1f);
+        using var borderPen = new Pen(Color.FromArgb(226, 232, 240), 1f);
         g.DrawRectangle(borderPen, 0, 0, bounds.Width - 1, bounds.Height - 1);
 
-        int padLeft = 40;
-        int padRight = 14;
-        int padTop = 34;
-        int padBottom = 24;
+        using var titleFont = new Font("Segoe UI", 10F, FontStyle.Bold);
+        using var labelFont = new Font("Segoe UI", 8.5F, FontStyle.Regular);
+        using var titleBrush = new SolidBrush(Color.FromArgb(15, 23, 42));
+        using var mutedBrush = new SolidBrush(Color.FromArgb(100, 116, 139));
+        using var plotBgBrush = new SolidBrush(Color.FromArgb(248, 250, 252));
+
+        SizeF pctSampleSize = g.MeasureString("100%", labelFont);
+        SizeF titleSampleSize = g.MeasureString(_title, titleFont);
+
+        int margin = LogicalToDeviceUnits(14);
+        int padLeft = (int)Math.Ceiling(pctSampleSize.Width) + LogicalToDeviceUnits(14);
+        int padRight = margin;
+        int padTop = (int)Math.Ceiling(titleSampleSize.Height) + LogicalToDeviceUnits(18);
+        int padBottom = (int)Math.Ceiling(pctSampleSize.Height) + LogicalToDeviceUnits(12);
 
         var plotRect = new Rectangle(
             padLeft,
             padTop,
-            Math.Max(10, bounds.Width - padLeft - padRight),
-            Math.Max(10, bounds.Height - padTop - padBottom));
-
-        using var titleFont = new Font("Segoe UI", 9.5F, FontStyle.Bold);
-        using var labelFont = new Font("Segoe UI", 8F, FontStyle.Regular);
-        using var titleBrush = new SolidBrush(Color.FromArgb(30, 41, 59));
-        using var mutedBrush = new SolidBrush(Color.FromArgb(100, 116, 139));
-        using var plotBgBrush = new SolidBrush(Color.FromArgb(248, 250, 252));
+            Math.Max(20, bounds.Width - padLeft - padRight),
+            Math.Max(20, bounds.Height - padTop - padBottom));
 
         g.FillRectangle(plotBgBrush, plotRect);
         g.DrawRectangle(borderPen, plotRect);
 
-        // Header title and latest value readout
-        g.DrawString(_title, titleFont, titleBrush, 12, 9);
+        int titleY = LogicalToDeviceUnits(10);
+        g.DrawString(_title, titleFont, titleBrush, margin, titleY);
+
         if (_primarySeries.Count > 0)
         {
             double latest = _primarySeries[^1];
             string readout = string.IsNullOrEmpty(_secondaryLabel) || _secondarySeries.Count == 0
                 ? $"{_primaryLabel}: {latest:0.0}%"
-                : $"{_primaryLabel}: {latest:0.0}%   {_secondaryLabel}: {_secondarySeries[^1]:0.0}%";
-            SizeF size = g.MeasureString(readout, labelFont);
-            g.DrawString(readout, labelFont, titleBrush, bounds.Width - size.Width - 12, 11);
+                : $"{_primaryLabel}: {latest:0.0}%   |   {_secondaryLabel}: {_secondarySeries[^1]:0.0}%";
+            SizeF readoutSize = g.MeasureString(readout, labelFont);
+            g.DrawString(readout, labelFont, titleBrush, bounds.Width - readoutSize.Width - margin, titleY + 2);
         }
         else
         {
             const string waitingText = "Collecting baseline...";
-            SizeF size = g.MeasureString(waitingText, labelFont);
-            g.DrawString(waitingText, labelFont, mutedBrush, bounds.Width - size.Width - 12, 11);
+            SizeF waitSize = g.MeasureString(waitingText, labelFont);
+            g.DrawString(waitingText, labelFont, mutedBrush, bounds.Width - waitSize.Width - margin, titleY + 2);
         }
 
-        // Horizontal 0%, 25%, 50%, 75%, 100% grid lines
         using var gridPen = new Pen(Color.FromArgb(226, 232, 240), 1f) { DashStyle = DashStyle.Dot };
         for (int pct = 0; pct <= 100; pct += 25)
         {
@@ -117,10 +121,9 @@ internal sealed class MetricsHistoryChart : Control
 
             string pctLabel = $"{pct}%";
             SizeF lblSize = g.MeasureString(pctLabel, labelFont);
-            g.DrawString(pctLabel, labelFont, mutedBrush, plotRect.Left - lblSize.Width - 4, y - lblSize.Height / 2f);
+            g.DrawString(pctLabel, labelFont, mutedBrush, plotRect.Left - lblSize.Width - LogicalToDeviceUnits(4), y - lblSize.Height / 2f);
         }
 
-        // Vertical grid lines
         for (int i = 1; i < 6; i++)
         {
             float x = plotRect.Left + (plotRect.Width * i / 6f);
@@ -135,7 +138,7 @@ internal sealed class MetricsHistoryChart : Control
         }
 
         string footerLeft = $"History: last {_maxCapacity} samples";
-        g.DrawString(footerLeft, labelFont, mutedBrush, plotRect.Left, plotRect.Bottom + 4);
+        g.DrawString(footerLeft, labelFont, mutedBrush, plotRect.Left, plotRect.Bottom + LogicalToDeviceUnits(4));
     }
 
     private void DrawSeries(
@@ -174,11 +177,12 @@ internal sealed class MetricsHistoryChart : Control
             areaPath.AddLine(points[^1].X, points[^1].Y, points[^1].X, plotRect.Bottom);
             areaPath.CloseFigure();
 
-            using var fillBrush = new SolidBrush(Color.FromArgb(40, color.R, color.G, color.B));
+            using var fillBrush = new SolidBrush(Color.FromArgb(36, color.R, color.G, color.B));
             g.FillPath(fillBrush, areaPath);
         }
 
-        using var linePen = new Pen(color, dashed ? 1.5f : 2.0f);
+        float strokeWidth = Math.Max(1.5f, LogicalToDeviceUnits(2));
+        using var linePen = new Pen(color, dashed ? strokeWidth * 0.8f : strokeWidth);
         if (dashed)
         {
             linePen.DashStyle = DashStyle.Dash;

@@ -1,7 +1,8 @@
 namespace WindowsSystemMonitor.UI.Controls;
 
 /// <summary>
-/// DataGridView with double buffering enabled to eliminate flicker during periodic live updates.
+/// DataGridView with double buffering enabled and modern flat styling to eliminate flicker
+/// during periodic live updates and scale cleanly on High-DPI screens.
 /// </summary>
 internal sealed class BufferedDataGridView : DataGridView
 {
@@ -19,38 +20,42 @@ internal sealed class BufferedDataGridView : DataGridView
         BackgroundColor = Color.White;
         BorderStyle = BorderStyle.None;
         CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal;
-        GridColor = Color.FromArgb(232, 236, 242);
+        GridColor = Color.FromArgb(241, 245, 249);
         EnableHeadersVisualStyles = false;
 
         ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.Single;
         ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle
         {
-            BackColor = Color.FromArgb(244, 246, 250),
-            ForeColor = Color.FromArgb(35, 45, 62),
+            BackColor = Color.FromArgb(248, 250, 252),
+            ForeColor = Color.FromArgb(71, 85, 105),
             Font = new Font("Segoe UI", 9F, FontStyle.Bold),
-            Padding = new Padding(6, 6, 6, 6),
-            SelectionBackColor = Color.FromArgb(234, 238, 245),
-            SelectionForeColor = Color.FromArgb(35, 45, 62)
+            Padding = new Padding(8, 6, 8, 6),
+            SelectionBackColor = Color.FromArgb(241, 245, 249),
+            SelectionForeColor = Color.FromArgb(51, 65, 85)
         };
-        ColumnHeadersHeight = 32;
         ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
 
         DefaultCellStyle = new DataGridViewCellStyle
         {
             BackColor = Color.White,
-            ForeColor = Color.FromArgb(30, 35, 45),
+            ForeColor = Color.FromArgb(15, 23, 42),
             Font = new Font("Segoe UI", 9F, FontStyle.Regular),
-            Padding = new Padding(6, 3, 6, 3),
-            SelectionBackColor = Color.FromArgb(219, 234, 254),
-            SelectionForeColor = Color.FromArgb(18, 42, 78)
+            Padding = new Padding(8, 4, 8, 4),
+            SelectionBackColor = Color.FromArgb(239, 246, 255),
+            SelectionForeColor = Color.FromArgb(30, 58, 138)
         };
         AlternatingRowsDefaultCellStyle = new DataGridViewCellStyle
         {
-            BackColor = Color.FromArgb(250, 251, 253),
-            ForeColor = Color.FromArgb(30, 35, 45),
-            SelectionBackColor = Color.FromArgb(219, 234, 254),
-            SelectionForeColor = Color.FromArgb(18, 42, 78)
+            BackColor = Color.FromArgb(250, 252, 255),
+            ForeColor = Color.FromArgb(15, 23, 42),
+            SelectionBackColor = Color.FromArgb(239, 246, 255),
+            SelectionForeColor = Color.FromArgb(30, 58, 138)
         };
-        RowTemplate.Height = 26;
+    }
+
+    public void ApplyDpiMetrics()
+    {
+        ColumnHeadersHeight = LogicalToDeviceUnits(38);
+        RowTemplate.Height = LogicalToDeviceUnits(32);
     }
 }

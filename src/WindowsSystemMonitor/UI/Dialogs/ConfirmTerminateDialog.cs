@@ -1,9 +1,10 @@
 using WindowsSystemMonitor.Models;
+using WindowsSystemMonitor.UI.Controls;
 
 namespace WindowsSystemMonitor.UI.Dialogs;
 
 /// <summary>
-/// Explicit confirmation modal required before requesting process termination.
+/// High-DPI responsive confirmation modal required before requesting process termination.
 /// Explains data-loss risks and Windows permission/access-denied behavior.
 /// </summary>
 internal sealed class ConfirmTerminateDialog : Form
@@ -16,100 +17,153 @@ internal sealed class ConfirmTerminateDialog : Form
         MaximizeBox = false;
         MinimizeBox = false;
         ShowInTaskbar = false;
-        BackColor = Color.White;
+        BackColor = Color.FromArgb(248, 250, 252);
         Font = new Font("Segoe UI", 9.5F, FontStyle.Regular);
-        ClientSize = new Size(520, 325);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+
+        int wrapWidth = LogicalToDeviceUnits(480);
+
+        var root = new TableLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            RowCount = 4,
+            Padding = new Padding(LogicalToDeviceUnits(20))
+        };
+
+        // Header
+        var headerRow = new TableLayoutPanel
+        {
+            AutoSize = true,
+            ColumnCount = 2,
+            RowCount = 1,
+            Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(12))
+        };
 
         var iconBox = new PictureBox
         {
             Image = SystemIcons.Warning.ToBitmap(),
             SizeMode = PictureBoxSizeMode.AutoSize,
-            Location = new Point(20, 20)
+            Margin = new Padding(0, 2, LogicalToDeviceUnits(12), 0)
         };
 
-        var titleLabel = new Label
+        var titleStack = new TableLayoutPanel
         {
-            Text = $"Terminate '{detail.Name}' (PID {detail.Pid})?",
-            Font = new Font("Segoe UI", 12F, FontStyle.Bold),
-            ForeColor = Color.FromArgb(153, 27, 27),
-            Location = new Point(66, 20),
-            Size = new Size(430, 28),
-            AutoEllipsis = true
+            AutoSize = true,
+            ColumnCount = 1,
+            RowCount = 2
         };
 
-        var subtitleLabel = new Label
+        Label titleLabel = UiHelpers.CreateLabel(
+            $"Terminate '{detail.Name}' (PID {detail.Pid})?",
+            12F,
+            FontStyle.Bold,
+            Color.FromArgb(153, 27, 27));
+        titleLabel.MaximumSize = new Size(wrapWidth - LogicalToDeviceUnits(48), 0);
+
+        Label subtitleLabel = UiHelpers.CreateLabel(
+            "Review the process details and OS risks below before confirming.",
+            9F,
+            FontStyle.Regular,
+            Color.FromArgb(71, 85, 105));
+        subtitleLabel.MaximumSize = new Size(wrapWidth - LogicalToDeviceUnits(48), 0);
+
+        titleStack.Controls.Add(titleLabel, 0, 0);
+        titleStack.Controls.Add(subtitleLabel, 0, 1);
+        headerRow.Controls.Add(iconBox, 0, 0);
+        headerRow.Controls.Add(titleStack, 1, 0);
+
+        // Process Metadata Card
+        var metaCard = new ModernCardPanel
         {
-            Text = "Please review the process details and risks before continuing.",
-            ForeColor = Color.FromArgb(71, 85, 105),
-            Location = new Point(66, 48),
-            Size = new Size(430, 22)
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = new Padding(LogicalToDeviceUnits(12)),
+            Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(12)),
+            MinimumSize = new Size(wrapWidth, 0)
         };
 
-        var metaPanel = new Panel
-        {
-            Location = new Point(20, 82),
-            Size = new Size(480, 74),
-            BackColor = Color.FromArgb(248, 250, 252),
-            BorderStyle = BorderStyle.FixedSingle
-        };
+        Label metaLabel = UiHelpers.CreateLabel(
+            $"Process: {detail.Name}   |   PID: {detail.Pid}   |   Session: {detail.SessionId?.ToString() ?? "N/A"}\n" +
+            $"Working Set: {MetricFormatter.FormatMegabytes(detail.WorkingSetBytes)}   |   Status: {detail.Status}\n" +
+            $"Executable: {detail.ExecutablePath}",
+            9F,
+            FontStyle.Regular,
+            Color.FromArgb(30, 41, 59));
+        metaLabel.MaximumSize = new Size(wrapWidth - LogicalToDeviceUnits(24), 0);
+        metaLabel.Dock = DockStyle.Top;
+        metaCard.Controls.Add(metaLabel);
 
-        var metaLabel = new Label
+        // Risk Warning Card
+        var warnCard = new ModernCardPanel
         {
-            Location = new Point(10, 8),
-            Size = new Size(458, 58),
-            ForeColor = Color.FromArgb(30, 41, 59),
-            Text =
-                $"Process: {detail.Name}   |   PID: {detail.Pid}   |   Session: {detail.SessionId?.ToString() ?? "N/A"}\n" +
-                $"Working Set: {MetricFormatter.FormatMegabytes(detail.WorkingSetBytes)}   |   Status: {detail.Status}\n" +
-                $"Executable: {detail.ExecutablePath}",
-            AutoEllipsis = true
-        };
-        metaPanel.Controls.Add(metaLabel);
-
-        var warningPanel = new Panel
-        {
-            Location = new Point(20, 168),
-            Size = new Size(480, 96),
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = Color.FromArgb(254, 242, 242),
-            BorderStyle = BorderStyle.FixedSingle
+            BorderColor = Color.FromArgb(254, 202, 202),
+            AccentColor = Color.FromArgb(220, 38, 38),
+            Padding = new Padding(LogicalToDeviceUnits(12), LogicalToDeviceUnits(14), LogicalToDeviceUnits(12), LogicalToDeviceUnits(12)),
+            Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(16)),
+            MinimumSize = new Size(wrapWidth, 0)
         };
 
-        var warningLabel = new Label
-        {
-            Location = new Point(10, 8),
-            Size = new Size(458, 80),
-            ForeColor = Color.FromArgb(127, 29, 29),
-            Text =
-                "• Data Loss Risk: Terminating a process forces it to exit immediately without saving open documents, flushing buffers, or closing connections. Unsaved work will be lost.\n" +
-                "• Access Permissions: Windows may deny termination if the target runs with elevated privileges, under SYSTEM, or as a protected process."
-        };
-        warningPanel.Controls.Add(warningLabel);
+        Label warnLabel = UiHelpers.CreateLabel(
+            "• Data Loss Risk: Terminating a process stops it immediately without saving open files or flushing buffers. Unsaved work will be lost.\n\n" +
+            "• Access Permissions: Windows may deny termination if the target process runs as Administrator, SYSTEM, or as a Protected Process.",
+            9F,
+            FontStyle.Regular,
+            Color.FromArgb(127, 29, 29));
+        warnLabel.MaximumSize = new Size(wrapWidth - LogicalToDeviceUnits(24), 0);
+        warnLabel.Dock = DockStyle.Top;
+        warnCard.Controls.Add(warnLabel);
 
-        var cancelButton = new Button
+        // Action Buttons
+        var buttonBar = new FlowLayoutPanel
         {
-            Text = "Cancel",
-            DialogResult = DialogResult.Cancel,
-            Location = new Point(284, 278),
-            Size = new Size(100, 32),
-            TabIndex = 0
+            AutoSize = true,
+            FlowDirection = FlowDirection.RightToLeft,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0)
         };
+
+        var cancelButton = UiHelpers.CreateSecondaryButton("Cancel");
+        cancelButton.DialogResult = DialogResult.Cancel;
+        cancelButton.MinimumSize = new Size(LogicalToDeviceUnits(100), LogicalToDeviceUnits(34));
+        cancelButton.TabIndex = 0;
 
         var terminateButton = new Button
         {
             Text = "Terminate Process",
+            UseMnemonic = false,
             DialogResult = DialogResult.OK,
-            Location = new Point(392, 278),
-            Size = new Size(128, 32),
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            MinimumSize = new Size(LogicalToDeviceUnits(145), LogicalToDeviceUnits(34)),
+            Padding = new Padding(14, 6, 14, 6),
+            Margin = new Padding(0, 0, LogicalToDeviceUnits(8), 0),
             BackColor = Color.FromArgb(185, 28, 28),
             ForeColor = Color.White,
             FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 9F, FontStyle.Bold),
+            Cursor = Cursors.Hand,
             TabIndex = 1
         };
         terminateButton.FlatAppearance.BorderSize = 0;
 
-        Controls.AddRange([iconBox, titleLabel, subtitleLabel, metaPanel, warningPanel, cancelButton, terminateButton]);
+        buttonBar.Controls.Add(cancelButton);
+        buttonBar.Controls.Add(terminateButton);
 
-        // Cancel is set as both CancelButton and initial focus so accidental Enter never terminates.
+        root.Controls.Add(headerRow, 0, 0);
+        root.Controls.Add(metaCard, 0, 1);
+        root.Controls.Add(warnCard, 0, 2);
+        root.Controls.Add(buttonBar, 0, 3);
+
+        Controls.Add(root);
+
+        // Cancel is both CancelButton and first focus so accidental Enter never kills a process.
         CancelButton = cancelButton;
         AcceptButton = null;
     }
